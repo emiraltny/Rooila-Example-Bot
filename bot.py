@@ -37,6 +37,7 @@ class RooilaBot:
     def __init__(self, api_key: str):
         self.api_key = api_key
         self.user_data = None
+        self.time_offset = 0
         self.headers = {
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json"
@@ -66,6 +67,14 @@ class RooilaBot:
             if data.get("status") == "success":
                 self.user_data = data
                 print(f"{Colors.GREEN}[Bot] Successfully logged in as: {self.user_data['username']} (ID: {self.user_data['id']}){Colors.RESET}")
+                
+                # Sync server time offset
+                try:
+                    time_res = requests.get(f"{BASE_URL}/time")
+                    server_time = time_res.json().get("server_time", int(time.time() * 1000))
+                    self.time_offset = server_time - int(time.time() * 1000)
+                except Exception:
+                    self.time_offset = 0
                 
                 # Start ping loop to stay online
                 threading.Thread(target=self._ping_loop, daemon=True).start()
@@ -108,7 +117,7 @@ class RooilaBot:
                 "chat_type": chat_type,
                 "target_id": target_id,
                 "content": content,
-                "timestamp": int(time.time() * 1000)
+                "timestamp": int(time.time() * 1000) + self.time_offset
             }
             # We use 'data' instead of 'json' for form-data simulation or json string depending on server requirements
             response = requests.post(f"{BASE_URL}/chat", data=payload, headers={"Authorization": f"Bearer {self.api_key}"})
@@ -119,6 +128,41 @@ class RooilaBot:
                 print(f"{Colors.RED}[Bot] Failed to send message: {data.get('message')}{Colors.RESET}")
         except Exception as e:
             print(f"{Colors.RED}[Bot] Error sending message: {e}{Colors.RESET}")
+
+    def send_media(self, chat_type: str, target_id: str, file_path: str, is_image: bool = False, is_video: bool = False):
+        """
+        Sends a media file (image, video, or generic file) to a specific chat.
+        """
+        try:
+            if not os.path.exists(file_path):
+                print(f"{Colors.RED}[Bot] File not found: {file_path}{Colors.RESET}")
+                return
+
+            data = {
+                "chat_type": chat_type,
+                "target_id": target_id,
+                "is_image": "1" if is_image else "0",
+                "is_video": "1" if is_video else "0",
+                "timestamp": int(time.time() * 1000) + self.time_offset
+            }
+            
+            with open(file_path, "rb") as f:
+                # `requests` will automatically set the multipart/form-data content type when using `files`
+                files = {"media": f}
+                response = requests.post(
+                    f"{BASE_URL}/chat/media", 
+                    data=data, 
+                    files=files, 
+                    headers={"Authorization": f"Bearer {self.api_key}"}
+                )
+                
+            resp_data = response.json()
+            if resp_data.get("status") == "success":
+                print(f"{Colors.MAGENTA}[Bot] Sent media to {chat_type} {target_id}: {file_path}{Colors.RESET}")
+            else:
+                print(f"{Colors.RED}[Bot] Failed to send media: {resp_data.get('message')}{Colors.RESET}")
+        except Exception as e:
+            print(f"{Colors.RED}[Bot] Error sending media: {e}{Colors.RESET}")
 
     def start_listening(self):
         """
@@ -167,8 +211,16 @@ class RooilaBot:
                             
                             # Auto-reply logic
                             if target_id:
-                                reply_text = f"Hello {msg_data.get('name')}, I am a bot! You said: '{content}'"
-                                self.send_message(chat_type, target_id, reply_text)
+                                content_lower = content.strip().lower()
+                                if content_lower == "!png":
+                                    self.send_media(chat_type, target_id, "media/example.png", is_image=True)
+                                elif content_lower == "!file":
+                                    self.send_media(chat_type, target_id, "media/example.txt")
+                                # elif content_lower == "!video":
+                                #     self.send_media(chat_type, target_id, "media/example.mp4", is_video=True)
+                                else:
+                                    reply_text = f"Hello {msg_data.get('name')}, I am a bot! You said: '{content}'"
+                                    self.send_message(chat_type, target_id, reply_text)
 
                         except json.JSONDecodeError:
                             pass
