@@ -5,8 +5,10 @@ This repository contains an open-source example of how to build and integrate a 
 ## Features
 
 - 🔑 **API Key Authentication:** Log in securely using your Rooila Bot API Key.
-- 📡 **Real-time Listening:** Connects to the Rooila Server-Sent Events (SSE) stream to instantly receive messages.
+- 📡 **Real-time Listening:** Connects to the Rooila Server-Sent Events (SSE) stream to instantly receive messages and group events.
 - 🤖 **Auto-Reply Engine:** Automatically detects incoming messages from groups or friends and replies directly to the source.
+- 📸 **Media Handling:** Automatically converts images to `WebP` and sends files up to 3MB using the `!png` and `!file` commands.
+- 📊 **Group Management:** Features a `!info` command to list group members and channels, and automatically announces when users join, leave, or are kicked.
 - 👥 **Group Joins:** Allows the bot to join new groups using standard invite codes.
 - ⚡ **Asynchronous Background Tasks:** Keeps the bot "online" by pinging the server in the background and gracefully handles abrupt exits (like CTRL+C).
 
@@ -43,6 +45,12 @@ This repository contains an open-source example of how to build and integrate a 
    - **Option 1:** Enter a Group Invite Code to send a join request.
    - **Option 2:** Start listening to real-time events and automatically reply to incoming messages.
    - **Option 3:** Exit the application cleanly.
+   
+4. **Built-in Commands:**
+   When the bot is listening, users can type the following commands in the chat:
+   - `!info` : Displays the group name, member count, and a list of channels with their IDs.
+   - `!png` : The bot converts a local image to WebP and sends it to the chat.
+   - `!file` : The bot sends a standard file to the chat.
 
 
 ## Security Warning ⚠️

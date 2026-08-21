@@ -29,7 +29,7 @@ class Colors:
 # listen to real-time events, and send automated replies.
 #
 # Requirements:
-# pip install requests sseclient-py
+# pip install -r requirements.txt
 # ==========================================
 
 # Base URL for the Rooila server
@@ -45,6 +45,8 @@ class RooilaBot:
             "Content-Type": "application/json"
         }
         self.running = True
+        self._channel_to_group = {}
+        self._recently_kicked = set()
 
     def _ping_loop(self):
         """
@@ -130,6 +132,41 @@ class RooilaBot:
                 print(f"{Colors.RED}[Bot] Failed to send message: {data.get('message')}{Colors.RESET}")
         except Exception as e:
             print(f"{Colors.RED}[Bot] Error sending message: {e}{Colors.RESET}")
+
+    def get_group_info_for_channel(self, channel_id_str: str):
+        """
+        Fetches the group name, member count, and channels for a given channel ID.
+        """
+        channel_id = int(channel_id_str.replace("channel_", ""))
+        
+        # 1. Fetch groups and map channels (Only if channel is not cached yet)
+        if channel_id not in self._channel_to_group:
+            try:
+                res = requests.post(f"{BASE_URL}/groups", json={"action": "get_groups"}, headers=self.headers)
+                groups_data = res.json()
+                if groups_data.get("status") == "success":
+                    for group in groups_data.get("groups", []):
+                        for channel in group.get("channels", []):
+                            self._channel_to_group[channel["id"]] = group
+            except Exception as e:
+                return None, 0, []
+            
+        group = self._channel_to_group.get(channel_id)
+        if not group:
+            return None, 0, []
+            
+        group_name = group["name"]
+        group_id = group["id"]
+        group_channels = group.get("channels", [])
+        
+        # 2. Fetch member count
+        try:
+            res = requests.post(f"{BASE_URL}/groups", json={"action": "get_group_members", "group_id": group_id}, headers=self.headers)
+            members_data = res.json()
+            member_count = len(members_data.get("members", []))
+            return group_name, member_count, group_channels
+        except Exception:
+            return group_name, "?", group_channels
 
     def send_media(self, chat_type: str, target_id: str, file_path: str, is_image: bool = False, is_video: bool = False):
         """
@@ -230,8 +267,6 @@ class RooilaBot:
                             print(f"{Colors.BOLD}[Incoming]{Colors.RESET} [{chat_type}:{chat_id}] {Colors.CYAN}{msg_data.get('name')}:{Colors.RESET} {content}")
                             
                             # Extract the target ID
-                            # If it's a friend chat (e.g. "1_2"), the target ID is the sender's ID
-                            # If it's a group channel (e.g. "channel_10"), the target ID is the channel ID (10)
                             target_id = ""
                             if chat_type == "friend":
                                 target_id = str(sender_id)
@@ -247,12 +282,76 @@ class RooilaBot:
                                     self.send_media(chat_type, target_id, "media/example.txt")
                                 # elif content_lower == "!video":
                                 #     self.send_media(chat_type, target_id, "media/example.mp4", is_video=True)
+                                elif content_lower == "!info":
+                                    if chat_type == "group":
+                                        g_name, g_members, g_channels = self.get_group_info_for_channel(chat_id)
+                                        if g_name:
+                                            reply_text = f"🤖 Group Info\nName: {g_name}\nMembers: {g_members}\nChannels:\n"
+                                            for ch in g_channels:
+                                                reply_text += f"- {ch.get('name')} (ID: {ch.get('id')})\n"
+                                        else:
+                                            reply_text = "Could not fetch group info."
+                                    else:
+                                        reply_text = "This command only works in groups."
+                                    self.send_message(chat_type, target_id, reply_text)
                                 else:
                                     reply_text = f"Hello {msg_data.get('name')}, I am a bot! You said: '{content}'"
                                     self.send_message(chat_type, target_id, reply_text)
 
                         except json.JSONDecodeError:
                             pass
+                    
+                    elif event.event in ["user_joined_group", "user_left_group", "member_kicked"]:
+                        try:
+                            data = json.loads(event.data)
+                            u_name = data.get("username", "Biri")
+                            g_id = data.get("group_id")
+                            
+                            if event.event == "member_kicked":
+                                u_id = data.get("target_user_id")
+                            else:
+                                u_id = data.get("user_id")
+                            
+                            if str(u_id) != str(self.user_data.get("id", "")):
+                                # Prevent double message for kicks
+                                if event.event == "member_kicked":
+                                    self._recently_kicked.add((g_id, u_id))
+                                elif event.event == "user_left_group":
+                                    if (g_id, u_id) in self._recently_kicked:
+                                        self._recently_kicked.remove((g_id, u_id))
+                                        continue # skip announcing 'left' because we already announced 'kicked'
+                                        
+                                target_channel = None
+                                
+                                # ---------------------------------------------------------
+                                # EXAMPLE: If you want to hardcode these join/leave
+                                # announcements to a specific channel:
+                                # target_channel = "42"  
+                                # (You can find channel IDs by typing !info in the group)
+                                # ---------------------------------------------------------
+                                channels = data.get("channels", [])
+                                if channels:
+                                    target_channel = str(channels[0]["id"] if isinstance(channels[0], dict) else channels[0])
+                                    
+                                if not target_channel:
+                                    for ch, grp in self._channel_to_group.items():
+                                        if grp["id"] == g_id:
+                                            target_channel = str(ch)
+                                            break
+                                            
+                                if target_channel:
+                                    if event.event == "user_joined_group":
+                                        msg = f"👋 Welcome to the group, {u_name}!"
+                                    elif event.event == "user_left_group":
+                                        msg = f"🚶‍♂️ {u_name} left the group."
+                                    elif event.event == "member_kicked":
+                                        msg = f"👢 {u_name} was kicked from the group."
+                                        
+                                    print(f"{Colors.YELLOW}[Bot] Group Event: {msg}{Colors.RESET}")
+                                    self.send_message("group", target_channel, msg)
+                        except Exception as e:
+                            print(f"{Colors.RED}[Bot] Event parse error: {e}{Colors.RESET}")
+
                     elif event.event == "connected":
                         print(f"{Colors.GREEN}[Bot] SSE Stream initialized.{Colors.RESET}")
                         
