@@ -5,6 +5,8 @@ import time
 import threading
 import requests
 import sseclient
+from PIL import Image
+from io import BytesIO
 
 # To enable ANSI colors on Windows
 if os.name == 'nt':
@@ -138,6 +140,12 @@ class RooilaBot:
                 print(f"{Colors.RED}[Bot] File not found: {file_path}{Colors.RESET}")
                 return
 
+            file_size_mb = os.path.getsize(file_path) / (1024 * 1024)
+            # The server restricts bot uploads to 3MB max
+            if file_size_mb > 3:
+                print(f"{Colors.RED}[Bot] File is too large ({file_size_mb:.2f}MB). The server limit for bots is 3MB: {file_path}{Colors.RESET}")
+                return
+
             data = {
                 "chat_type": chat_type,
                 "target_id": target_id,
@@ -146,21 +154,42 @@ class RooilaBot:
                 "timestamp": int(time.time() * 1000) + self.time_offset
             }
             
-            with open(file_path, "rb") as f:
-                # `requests` will automatically set the multipart/form-data content type when using `files`
+            f = None
+            if is_image:
+                # The server only accepts webp images from bots
+                try:
+                    img = Image.open(file_path)
+                    buffer = BytesIO()
+                    img.save(buffer, format="WEBP")
+                    buffer.seek(0)
+                    files = {"media": ("image.webp", buffer, "image/webp")}
+                except Exception as e:
+                    print(f"{Colors.RED}[Bot] Error converting image to WebP: {e}{Colors.RESET}")
+                    return
+            else:
+                f = open(file_path, "rb")
                 files = {"media": f}
+
+            try:
                 response = requests.post(
                     f"{BASE_URL}/chat/media", 
                     data=data, 
                     files=files, 
                     headers={"Authorization": f"Bearer {self.api_key}"}
                 )
+            finally:
+                if f is not None:
+                    f.close()
                 
-            resp_data = response.json()
-            if resp_data.get("status") == "success":
-                print(f"{Colors.MAGENTA}[Bot] Sent media to {chat_type} {target_id}: {file_path}{Colors.RESET}")
-            else:
-                print(f"{Colors.RED}[Bot] Failed to send media: {resp_data.get('message')}{Colors.RESET}")
+            try:
+                resp_data = response.json()
+                if resp_data.get("status") == "success":
+                    print(f"{Colors.MAGENTA}[Bot] Sent media to {chat_type} {target_id}: {file_path}{Colors.RESET}")
+                else:
+                    print(f"{Colors.RED}[Bot] Failed to send media: {resp_data.get('message')}{Colors.RESET}")
+            except Exception:
+                # Server returned an HTML error page (e.g., 413 Payload Too Large or 500 Internal Error)
+                print(f"{Colors.RED}[Bot] Server rejected the file (HTTP {response.status_code}). Maybe it's too large?{Colors.RESET}")
         except Exception as e:
             print(f"{Colors.RED}[Bot] Error sending media: {e}{Colors.RESET}")
 
