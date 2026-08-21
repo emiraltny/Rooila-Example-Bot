@@ -1,0 +1,242 @@
+import os
+import sys
+import json
+import time
+import threading
+import requests
+import sseclient
+
+# To enable ANSI colors on Windows
+if os.name == 'nt':
+    os.system('color')
+
+class Colors:
+    CYAN = '\033[96m'
+    GREEN = '\033[92m'
+    YELLOW = '\033[93m'
+    RED = '\033[91m'
+    MAGENTA = '\033[95m'
+    RESET = '\033[0m'
+    BOLD = '\033[1m'
+
+# ==========================================
+# Rooila Example Bot Client (Python)
+# ==========================================
+# This is an open-source example of how to build a bot for Rooila.
+# It demonstrates how to log in with an API key, join groups,
+# listen to real-time events, and send automated replies.
+#
+# Requirements:
+# pip install requests sseclient-py
+# ==========================================
+
+# Base URL for the Rooila server
+BASE_URL = "https://rooila.com/api"
+
+class RooilaBot:
+    def __init__(self, api_key: str):
+        self.api_key = api_key
+        self.user_data = None
+        self.headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json"
+        }
+        self.running = True
+
+    def _ping_loop(self):
+        """
+        Sends a ping every 15 seconds to keep the bot online (updates last_active).
+        """
+        while self.running:
+            try:
+                requests.post(f"{BASE_URL}/friends", json={"action": "ping"}, headers=self.headers)
+            except Exception:
+                pass
+            time.sleep(15)
+
+    def login(self) -> bool:
+        """
+        Logs in to the server using the bot API endpoint.
+        Returns True if successful, False otherwise.
+        """
+        print(f"{Colors.CYAN}[Bot] Logging in...{Colors.RESET}")
+        try:
+            response = requests.post(f"{BASE_URL}/bot-login", json={"api_key": self.api_key})
+            data = response.json()
+            if data.get("status") == "success":
+                self.user_data = data
+                print(f"{Colors.GREEN}[Bot] Successfully logged in as: {self.user_data['username']} (ID: {self.user_data['id']}){Colors.RESET}")
+                
+                # Start ping loop to stay online
+                threading.Thread(target=self._ping_loop, daemon=True).start()
+                
+                return True
+            else:
+                print(f"{Colors.RED}[Bot] Login failed: {data.get('message')}{Colors.RESET}")
+                return False
+        except Exception as e:
+            print(f"{Colors.RED}[Bot] Login error: {e}{Colors.RESET}")
+            return False
+
+    def join_group(self, invite_code: str):
+        """
+        Sends a request to join a group using an invite code.
+        Note: The group admin may need to approve this request depending on the server configuration.
+        """
+        print(f"{Colors.YELLOW}[Bot] Attempting to join group with code: {invite_code}{Colors.RESET}")
+        try:
+            payload = {
+                "action": "join_with_code",
+                "code": invite_code
+            }
+            response = requests.post(f"{BASE_URL}/groups", json=payload, headers=self.headers)
+            data = response.json()
+            if data.get("status") == "success" or data.get("status") == "pending_approval":
+                print(f"{Colors.GREEN}[Bot] Join request result: {data.get('message', 'Success')}{Colors.RESET}")
+            else:
+                print(f"{Colors.RED}[Bot] Failed to join group: {data.get('message')}{Colors.RESET}")
+        except Exception as e:
+            print(f"{Colors.RED}[Bot] Error joining group: {e}{Colors.RESET}")
+
+    def send_message(self, chat_type: str, target_id: str, content: str):
+        """
+        Sends a message to a specific chat (friend or group).
+        """
+        try:
+            payload = {
+                "action": "send_message",
+                "chat_type": chat_type,
+                "target_id": target_id,
+                "content": content,
+                "timestamp": int(time.time() * 1000)
+            }
+            # We use 'data' instead of 'json' for form-data simulation or json string depending on server requirements
+            response = requests.post(f"{BASE_URL}/chat", data=payload, headers={"Authorization": f"Bearer {self.api_key}"})
+            data = response.json()
+            if data.get("status") == "success":
+                print(f"{Colors.MAGENTA}[Bot] Replied to {chat_type} {target_id}: {content}{Colors.RESET}")
+            else:
+                print(f"{Colors.RED}[Bot] Failed to send message: {data.get('message')}{Colors.RESET}")
+        except Exception as e:
+            print(f"{Colors.RED}[Bot] Error sending message: {e}{Colors.RESET}")
+
+    def start_listening(self):
+        """
+        Connects to the Server-Sent Events (SSE) endpoint to listen for real-time messages
+        and events. It auto-replies to any message that is not sent by itself.
+        """
+        print(f"{Colors.CYAN}[Bot] Connecting to real-time events (SSE)...{Colors.RESET}")
+        self._is_listening = True
+        
+        def listen_worker():
+            try:
+                # We need to pass the Authorization header, but some requests streaming might require custom handling.
+                # Using standard requests stream and sseclient.
+                self._sse_response = requests.get(f"{BASE_URL}/chat/sse", headers=self.headers, stream=True)
+                self._sse_response.raise_for_status()
+
+                client = sseclient.SSEClient(self._sse_response)
+                print(f"{Colors.GREEN}[Bot] Connected! Listening for messages... (Press Ctrl+C to stop){Colors.RESET}")
+
+                for event in client.events():
+                    if not self._is_listening:
+                        break
+                    
+                    if event.event == "new_message":
+                        try:
+                            msg_data = json.loads(event.data)
+                            sender_id = msg_data.get("userId")
+                            chat_id = msg_data.get("chat_id")
+                            chat_type = msg_data.get("chat_type")
+                            content = msg_data.get("content", "")
+                            
+                            # Do not reply to our own messages
+                            if sender_id == self.user_data["id"]:
+                                continue
+                                
+                            print(f"{Colors.BOLD}[Incoming]{Colors.RESET} [{chat_type}:{chat_id}] {Colors.CYAN}{msg_data.get('name')}:{Colors.RESET} {content}")
+                            
+                            # Extract the target ID
+                            # If it's a friend chat (e.g. "1_2"), the target ID is the sender's ID
+                            # If it's a group channel (e.g. "channel_10"), the target ID is the channel ID (10)
+                            target_id = ""
+                            if chat_type == "friend":
+                                target_id = str(sender_id)
+                            elif chat_type == "group":
+                                target_id = str(chat_id).replace("channel_", "")
+                            
+                            # Auto-reply logic
+                            if target_id:
+                                reply_text = f"Hello {msg_data.get('name')}, I am a bot! You said: '{content}'"
+                                self.send_message(chat_type, target_id, reply_text)
+
+                        except json.JSONDecodeError:
+                            pass
+                    elif event.event == "connected":
+                        print(f"{Colors.GREEN}[Bot] SSE Stream initialized.{Colors.RESET}")
+                        
+            except Exception as e:
+                # Don't print error if it's just the connection being closed intentionally
+                err_str = str(e).lower()
+                if "closed" not in err_str and "nonetype" not in err_str and "read" not in err_str:
+                    print(f"{Colors.RED}[Bot] SSE connection error: {e}{Colors.RESET}")
+                
+        # Start the listener in a daemon thread
+        listener_thread = threading.Thread(target=listen_worker, daemon=True)
+        listener_thread.start()
+        
+        try:
+            # Main thread waits and can instantly catch Ctrl+C (KeyboardInterrupt)
+            while listener_thread.is_alive():
+                time.sleep(0.5)
+        except KeyboardInterrupt:
+            print(f"\n{Colors.YELLOW}[Bot] Stopped listening. Returning to main menu...{Colors.RESET}")
+            self._is_listening = False
+            
+            # Close the response in a background thread to prevent the 'requests' library from blocking for seconds
+            if hasattr(self, '_sse_response') and self._sse_response:
+                def force_close():
+                    try:
+                        self._sse_response.close()
+                    except Exception:
+                        pass
+                threading.Thread(target=force_close, daemon=True).start()
+
+
+def main():
+    print(f"{Colors.CYAN}{Colors.BOLD}=================================={Colors.RESET}")
+    print(f"{Colors.CYAN}{Colors.BOLD}       Rooila Bot Interface       {Colors.RESET}")
+    print(f"{Colors.CYAN}{Colors.BOLD}=================================={Colors.RESET}")
+    
+    api_key = input(f"{Colors.YELLOW}Enter your Bot API Key: {Colors.RESET}").strip()
+    if not api_key:
+        print(f"{Colors.RED}API Key is required. Exiting...{Colors.RESET}")
+        sys.exit(1)
+
+    bot = RooilaBot(api_key)
+    
+    if not bot.login():
+        sys.exit(1)
+
+    while True:
+        print(f"\n{Colors.MAGENTA}--- Main Menu ---{Colors.RESET}")
+        print("1. Join a Group (Invite Code)")
+        print("2. Start Listening & Auto-Replying")
+        print("3. Exit")
+        
+        choice = input(f"{Colors.YELLOW}Select an option (1-3): {Colors.RESET}").strip()
+        
+        if choice == "1":
+            code = input(f"{Colors.YELLOW}Enter Group Invite Code: {Colors.RESET}").strip()
+            if code:
+                bot.join_group(code)
+        elif choice == "2":
+            bot.start_listening()
+        elif choice == "3":
+            print(f"{Colors.CYAN}Exiting...{Colors.RESET}")
+            os._exit(0)
+        else:
+            print(f"{Colors.RED}Invalid option. Try again.{Colors.RESET}")
+
+if __name__ == "__main__":
+    main()
