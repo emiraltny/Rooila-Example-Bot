@@ -47,6 +47,24 @@ class RooilaBot:
         self.running = True
         self._channel_to_group = {}
         self._recently_kicked = set()
+        self.announcements_file = "announcements.json"
+        self._announcements = self._load_announcements()
+
+    def _load_announcements(self):
+        if os.path.exists(self.announcements_file):
+            try:
+                with open(self.announcements_file, "r") as f:
+                    return json.load(f)
+            except Exception:
+                pass
+        return {}
+
+    def _save_announcements(self):
+        try:
+            with open(self.announcements_file, "w") as f:
+                json.dump(self._announcements, f, indent=4)
+        except Exception as e:
+            print(f"{Colors.RED}[Bot] Failed to save announcements: {e}{Colors.RESET}")
 
     def _ping_loop(self):
         """
@@ -294,6 +312,23 @@ class RooilaBot:
                                     else:
                                         reply_text = "This command only works in groups."
                                     self.send_message(chat_type, target_id, reply_text)
+                                    
+                                elif content_lower == "!announcement":
+                                    if chat_type == "group":
+                                        channel_id_int = int(chat_id.replace("channel_", ""))
+                                        # Ensure group is loaded
+                                        self.get_group_info_for_channel(chat_id)
+                                        grp = self._channel_to_group.get(channel_id_int)
+                                        if grp:
+                                            g_id = str(grp["id"])
+                                            self._announcements[g_id] = str(channel_id_int)
+                                            self._save_announcements()
+                                            reply_text = "✅ Announcements (joins, leaves, kicks) for this group will now be sent to this channel."
+                                        else:
+                                            reply_text = "❌ Failed to set announcement channel (could not resolve group)."
+                                    else:
+                                        reply_text = "This command only works in groups."
+                                    self.send_message(chat_type, target_id, reply_text)
                                 else:
                                     reply_text = f"Hello {msg_data.get('name')}, I am a bot! You said: '{content}'"
                                     self.send_message(chat_type, target_id, reply_text)
@@ -323,21 +358,37 @@ class RooilaBot:
                                         
                                 target_channel = None
                                 
-                                # ---------------------------------------------------------
-                                # EXAMPLE: If you want to hardcode these join/leave
-                                # announcements to a specific channel:
-                                # target_channel = "42"  
-                                # (You can find channel IDs by typing !info in the group)
-                                # ---------------------------------------------------------
                                 channels = data.get("channels", [])
-                                if channels:
-                                    target_channel = str(channels[0]["id"] if isinstance(channels[0], dict) else channels[0])
-                                    
-                                if not target_channel:
-                                    for ch, grp in self._channel_to_group.items():
-                                        if grp["id"] == g_id:
-                                            target_channel = str(ch)
+                                
+                                # 1. Check user configured announcements.json
+                                saved_channel = self._announcements.get(str(g_id))
+                                if saved_channel:
+                                    # Verify the saved channel hasn't been deleted
+                                    channel_exists = False
+                                    for ch in channels:
+                                        ch_id = str(ch["id"] if isinstance(ch, dict) else ch)
+                                        if ch_id == saved_channel:
+                                            channel_exists = True
                                             break
+                                            
+                                    if channel_exists:
+                                        target_channel = saved_channel
+                                    else:
+                                        # Channel was deleted! Clean it up from JSON
+                                        del self._announcements[str(g_id)]
+                                        self._save_announcements()
+                                
+                                if not target_channel:
+                                    # 2. Fallback to the first channel in the event payload
+                                    if channels:
+                                        target_channel = str(channels[0]["id"] if isinstance(channels[0], dict) else channels[0])
+                                        
+                                    # 3. Ultimate fallback: find any cached channel for this group
+                                    if not target_channel:
+                                        for ch, grp in self._channel_to_group.items():
+                                            if grp["id"] == g_id:
+                                                target_channel = str(ch)
+                                                break
                                             
                                 if target_channel:
                                     if event.event == "user_joined_group":
