@@ -330,7 +330,9 @@ class RooilaBot:
                                         reply_text = "This command only works in groups."
                                     self.send_message(chat_type, target_id, reply_text)
                                 else:
-                                    reply_text = f"Hello {msg_data.get('name')}, I am a bot! You said: '{content}'"
+                                    # Frontend tagging system uses the format: <@USER_ID:USERNAME>
+                                    # This automatically highlights and tags the user in the client.
+                                    reply_text = f"Hello <@{msg_data.get('userId')}:{msg_data.get('name')}>, I am a bot! You said: '{content}'"
                                     self.send_message(chat_type, target_id, reply_text)
 
                         except json.JSONDecodeError:
@@ -392,7 +394,7 @@ class RooilaBot:
                                             
                                 if target_channel:
                                     if event.event == "user_joined_group":
-                                        msg = f"👋 Welcome to the group, {u_name}!"
+                                        msg = f"👋 Welcome to the group, <@{u_id}:{u_name}>!"
                                     elif event.event == "user_left_group":
                                         msg = f"🚶‍♂️ {u_name} left the group."
                                     elif event.event == "member_kicked":
