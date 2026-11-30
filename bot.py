@@ -39,7 +39,6 @@ class RooilaBot:
     def __init__(self, api_key: str):
         self.api_key = api_key
         self.user_data = None
-        self.time_offset = 0
         self.headers = {
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json"
@@ -90,14 +89,6 @@ class RooilaBot:
                 self.user_data = data
                 print(f"{Colors.GREEN}[Bot] Successfully logged in as: {self.user_data['username']} (ID: {self.user_data['id']}){Colors.RESET}")
                 
-                # Sync server time offset
-                try:
-                    time_res = requests.get(f"{BASE_URL}/time")
-                    server_time = time_res.json().get("server_time", int(time.time() * 1000))
-                    self.time_offset = server_time - int(time.time() * 1000)
-                except Exception:
-                    self.time_offset = 0
-                
                 # Start ping loop to stay online
                 threading.Thread(target=self._ping_loop, daemon=True).start()
                 
@@ -138,8 +129,7 @@ class RooilaBot:
                 "action": "send_message",
                 "chat_type": chat_type,
                 "target_id": target_id,
-                "content": content,
-                "timestamp": int(time.time() * 1000) + self.time_offset
+                "content": content
             }
             # We use 'data' instead of 'json' for form-data simulation or json string depending on server requirements
             response = requests.post(f"{BASE_URL}/chat", data=payload, headers={"Authorization": f"Bearer {self.api_key}"})
@@ -205,8 +195,7 @@ class RooilaBot:
                 "chat_type": chat_type,
                 "target_id": target_id,
                 "is_image": "1" if is_image else "0",
-                "is_video": "1" if is_video else "0",
-                "timestamp": int(time.time() * 1000) + self.time_offset
+                "is_video": "1" if is_video else "0"
             }
             
             f = None
